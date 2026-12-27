@@ -13,6 +13,7 @@ from .ui import BACK, DAYS, HOME, SQUADS_URL, STATUS, Button, Screen, choices, d
 NAMES = {
     **KINDS,
     "mine": "Мои публикации",
+    "updates": "Обновления",
     "saved": "Избранное",
     "joined": "Участвую",
     "pending": "На проверке",
@@ -35,6 +36,7 @@ EMPTY = {
     "saved": "На карточке нажми «Сохранить», чтобы вернуться к ней позже.",
     "joined": "Здесь появятся будущие события и команды, где ты отметил участие.",
     "mine": "Ты пока ничего не предлагал. Начни с проекта, события или отряда.",
+    "updates": "Ты всё прочитал. Здесь появятся решения по заявкам и правки в избранном и «Участвую».",
     "pending": "Новых заявок пока нет.",
     "reports": "Открытых жалоб нет.",
     "team": "Пока нет связанных проектов и событий.",
@@ -47,6 +49,7 @@ class Browser:
     page: int = 0
     filters: dict[str, str] = field(default_factory=dict)
     selected: int = 0
+    revision: int = 0
     referral: str = ""
     ranking_key: str = "month"
 
@@ -116,14 +119,18 @@ class Browser:
         for item in result.items:
             card = item.card
             prefix = "⚡" if item.boost_until > now.timestamp() else ICONS[card.kind]
-            if self.source == "mine":
+            if self.source in ("mine", "updates"):
                 prefix = (
                     "Прошло"
                     if item.status == "active" and not item.public(now)
                     else STATUS[item.status]
                 )
+                if self.source == "updates" and item.status == "active" and item.revision:
+                    prefix = "Обновлено"
             elif card.starts:
                 prefix = datetime.fromtimestamp(card.starts, now.tzinfo).strftime("%d.%m %H:%M")
+            if item.origin and item.status == "pending":
+                prefix = "Правки"
             rows.append([Button(f"{prefix}  {short(card.title, 32)}", f"open:{item.id}")])
         if pages > 1:
             text += f"\n\nСтраница {self.page + 1} из {pages}"
@@ -145,7 +152,7 @@ class Browser:
             rows.append([Button("‹ Модерация", "admin"), HOME])
         elif self.source == "team":
             rows.append([Button("‹ К отряду", f"open:{self.filters['team']}"), HOME])
-        elif self.source in ("mine", "joined", "saved"):
+        elif self.source in ("mine", "joined", "saved", "updates"):
             rows.append([Button("‹ Мой раздел", "personal"), HOME])
         else:
             rows.append([HOME])
@@ -153,6 +160,7 @@ class Browser:
 
     def detail(self, store: Store, actor: str, now: datetime, zone: ZoneInfo) -> Screen:
         item = store.get(actor, self.selected, now)
+        self.revision = item.revision
         card = item.card
         stats = store.stats(actor, item.id, now)
         mine = item.owner == actor
@@ -163,6 +171,8 @@ class Browser:
         text = describe(card, store.campus, zone, team)
         rows: list[list[Button]] = []
         if item.public(now):
+            if item.revision:
+                text += "\n<i>Обновлено после проверки.</i>"
             event = card.kind == "event"
             if item.boost_until > now.timestamp():
                 until = datetime.fromtimestamp(item.boost_until, zone)
@@ -223,18 +233,48 @@ class Browser:
             text += f"\n\n<b>{state}</b>"
             if item.reason:
                 text += f"\nПричина · {escape(item.reason)}"
+            if item.origin:
+                before = store.get(actor, item.origin, now).card.draft(zone)
+                after = card.draft(zone)
+                diff = [
+                    f"{label} · {escape(short(before.get(key) or 'не указано', 120))}"
+                    for key, label in FIELDS.items()
+                    if before.get(key) != after.get(key)
+                ]
+                text += "\n\n<b>До правок</b>\n" + "\n".join(diff)
             if moderator and item.status == "pending":
                 text += "\n\n<i>Проверь площадку, организатора, связь с отрядом, отсутствие личных данных и рекламы.</i>"
                 rows.append(
                     [
-                        Button("Опубликовать", "approve", "success"),
+                        Button(
+                            "Принять правки" if item.origin else "Опубликовать",
+                            "approve",
+                            "success",
+                        ),
                         Button("Вернуть", "reasons:decline", "danger"),
                     ]
                 )
             if mine and item.status in ("declined", "hidden"):
                 rows.append([Button("Исправить и подать заново", "retry")])
         if mine:
-            rows.append([Button("Удалить публикацию", "remove", "danger")])
+            if item.status == "active":
+                edit = store.pending_edit(item.id)
+                rows.append(
+                    [
+                        Button("Правки на проверке", f"open:{edit}")
+                        if edit
+                        else Button("Редактировать", "revise")
+                    ]
+                )
+            rows.append(
+                [
+                    Button(
+                        "Удалить правки" if item.origin else "Удалить публикацию",
+                        "remove",
+                        "danger",
+                    )
+                ]
+            )
         rows.append([BACK, HOME] if self.source else [HOME])
         return Screen(text, rows)
 

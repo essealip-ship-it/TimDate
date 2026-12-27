@@ -169,8 +169,8 @@ def sample_engine(campus: Campus) -> Engine:
         kind="event",
         days=3,
     )
-    publish(
-        9,
+    workshop = publish(
+        ROLES["student"],
         "Разбор данных урожайности",
         "Наука",
         "По плану",
@@ -180,6 +180,7 @@ def sample_engine(campus: Campus) -> Engine:
         days=9,
         institute=6,
     )
+    store.read(store.actor(ROLES["student"]), workshop)
     publish(
         10,
         "Лаборатория печати листьями",

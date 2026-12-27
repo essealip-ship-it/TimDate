@@ -51,6 +51,8 @@ class Form:
     step: str = "title"
     editing: bool = False
     team_page: int = 0
+    origin: int | None = None
+    revision: int = 0
 
     def steps(self) -> list[str]:
         return [
@@ -114,14 +116,20 @@ class Form:
     def show(self, store: Store, actor: str, now: datetime, zone: ZoneInfo) -> Screen:
         if self.step == "edit":
             rows = grid([Button(FIELDS[key], f"w:change:{key}") for key in self.steps()])
-            return Screen("<b>Что исправить?</b>", rows + [[PREVIOUS, CANCEL]])
+            message = "<b>Что исправить?</b>"
+            if self.origin:
+                message += (
+                    "\n\nПравки проверит модератор. До одобрения читатели видят прежнюю карточку."
+                )
+            return Screen(message, rows + [[Button("Предпросмотр", "w:back"), CANCEL]])
         if self.step == "preview":
             try:
                 card = Card.validate(self.raw, now, store.campus)
                 store.verify_squad(card.team, now)
                 team = store.get(actor, card.team, now, public=True).card.title if card.team else ""
                 body = describe(card, store.campus, zone, team)
-                rows = [[Button("Отправить на проверку", "submit", "success")]]
+                send = "Отправить правки на проверку" if self.origin else "Отправить на проверку"
+                rows = [[Button(send, "submit", "success")]]
             except Problem as exc:
                 body = escape(str(exc))
                 rows = []
@@ -134,6 +142,8 @@ class Form:
         key = self.step
         heading = f"<b>{KINDS[self.raw['kind']]} · {steps.index(key) + 1}/{len(steps)}</b>"
         message = f"{heading}\n\n{QUESTIONS[key]}"
+        if key == "when" and zone.key != "Europe/Moscow":
+            message = message.replace("по Москве", f"в зоне {escape(zone.key)}")
         rows = []
         if key in CHOICES or key == "institute":
             buttons = [

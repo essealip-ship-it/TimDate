@@ -17,6 +17,7 @@ from .wizard import Form, choose_kind
 
 SESSION_SECONDS = 1800
 MAX_SESSIONS = 4096
+RECHECK = {"join", "save", "vote", "calendar", "share", "reason", "dismiss", "confirm_remove"}
 MENU = {
     "/start": "home",
     "/menu": "home",
@@ -28,6 +29,7 @@ MENU = {
     "/top": "top:month",
     "/new": "new",
     "/mine": "personal",
+    "/updates": "list:updates",
     "/saved": "list:saved",
     "/moderation": "admin",
     "/admin": "admin",
@@ -38,7 +40,7 @@ HELP = (
     "<b>Как устроен TimDate</b>\n\n"
     "Выбирай проекты и события Тимирязевки. В фильтрах можно совместить направление, институт, курс и вайб. "
     "«Участвую» добавит карточку в твой список и увеличит общий счётчик. Для записи следуй описанию организатора.\n\n"
-    "«Предложить» отправит публикацию на ручную проверку. Решение появится в «Мой раздел → Мои публикации». "
+    "«Предложить» отправит публикацию на ручную проверку. Решение появится в разделе «Обновления» (/updates). "
     "Если видишь нарушение, открой карточку и нажми «Пожаловаться».\n\n"
     "Бот студенческий, неофициальный. Не публикуй персональные данные и личные контакты."
 )
@@ -116,6 +118,17 @@ class Engine:
                         "", notice="Кнопка устарела. Используй последнее сообщение или /start."
                     )
                 action = s.actions[callback]
+                if action.partition(":")[0] in RECHECK:
+                    browser = s.browser
+                    current = self.store.get(actor, browser.selected, now)
+                    if current.revision != browser.revision:
+                        page = browser.detail(self.store, actor, now, self.zone)
+                        page.text = (
+                            "Карточка изменилась. Проверь новые условия и нажми ещё раз.\n\n"
+                            + page.text
+                        )
+                        self.store.read(actor, browser.selected)
+                        return s.render(page)
             elif text and text.strip().startswith("/"):
                 command, _, params = text.strip().partition(" ")
                 command = command.lower().partition("@")[0]
@@ -159,23 +172,29 @@ class Engine:
 
     @staticmethod
     def _hint(s: Session, hint: str) -> Screen:
-        if not s.last:
+        # Never resend an old publication after it has been removed or hidden.
+        if not s.last or not (s.form or s.searching):
             return s.render(Screen(hint, [[HOME]]))
         return replace(s.last, text=f"{hint}\n\n{s.last.text}")
 
-    def _home(self, actor: str) -> Screen:
+    def _home(self, actor: str, now: datetime) -> Screen:
         campus = self.store.campus
+        unread = self.store.unread(actor, now)
+        personal = f"Мой раздел · {unread}" if unread else "Мой раздел"
         rows = [
             [
                 Button("🌱 Проекты", "list:project", "success"),
                 Button("📅 Афиша", "list:event", "success"),
             ],
             [Button("⛺ Студотряды", "list:squad"), Button("🏆 Топ", "top:month")],
-            [Button("＋ Предложить", "new"), Button("Мой раздел", "personal")],
+            [Button("＋ Предложить", "new"), Button(personal, "personal")],
             [Button("Как это работает", "help")],
         ]
         if actor in self.store.mods:
-            rows.append([Button("Модерация", "admin")])
+            waiting = sum(
+                self.store.page(actor, q, now, size=1).total for q in ("pending", "reports")
+            )
+            rows.append([Button(f"Модерация · {waiting}" if waiting else "Модерация", "admin")])
         return Screen(
             f"<b>TimDate · Тимирязевка</b>\n{escape(campus.name)}\n\n"
             "Сними короткометражку, собери группу или найди занятие после пар. "
@@ -209,7 +228,7 @@ class Engine:
         if cmd in ("home", "cancel_form"):
             s.form = None
             s.browser = Browser()
-            return self._home(actor)
+            return self._home(actor, now)
         if cmd == "help":
             return Screen(HELP, [[Button("Мои данные", "privacy"), HOME]])
         if cmd == "privacy":
@@ -227,9 +246,15 @@ class Engine:
             self.sessions.pop(actor, None)
             return Screen("Данные удалены. Для нового старта нажми /start.")
         if cmd == "personal":
+            unread = self.store.unread(actor, now)
             return Screen(
                 "<b>Мой раздел</b>",
                 [
+                    [
+                        Button(
+                            f"Обновления · {unread}", "list:updates", "success" if unread else None
+                        )
+                    ],
                     [Button("☆ Избранное", "list:saved"), Button("Участвую", "list:joined")],
                     [Button("Мои публикации", "list:mine")],
                     [Button("Мои данные", "privacy"), HOME],
@@ -237,7 +262,14 @@ class Engine:
             )
         if cmd == "admin":
             return self._admin(actor, now)
-        if cmd in ("new", "retry", "w", "submit"):
+        if cmd == "review_next":
+            queue = args[0]
+            remaining = self.store.page(actor, queue, now, size=1).items
+            if not remaining:
+                return self._admin(actor, now)
+            s.browser = Browser(source=queue, selected=remaining[0].id)
+            return s.browser.detail(self.store, actor, now, self.zone)
+        if cmd in ("new", "retry", "revise", "w", "submit"):
             return self._form(s, actor, action, now)
         if cmd in ("list", "top", "team"):
             if cmd == "team":
@@ -284,8 +316,14 @@ class Engine:
         elif cmd in ("join", "leave"):
             self.store.participate(actor, b.selected, now, cmd == "join", b.referral)
         elif cmd == "remove":
+            item = self.store.get(actor, b.selected, now)
+            question = (
+                "Удалить эти правки? Публичная карточка сохранится."
+                if item.origin
+                else "Удалить эту публикацию вместе с голосами и отметками?"
+            )
             return Screen(
-                "Удалить эту публикацию вместе с голосами и отметками?",
+                question,
                 [[Button("Да, удалить", "confirm_remove", "danger"), Button("Отмена", "detail")]],
             )
         elif cmd == "confirm_remove":
@@ -308,10 +346,19 @@ class Engine:
             }
             admin = self._admin(actor, now)
             admin.text = confirm[decision] + "\n\n" + admin.text
+            if (
+                b.source in ("pending", "reports")
+                and self.store.page(actor, b.source, now, size=1).total
+            ):
+                label = "Следующая заявка" if b.source == "pending" else "Следующая жалоба"
+                admin.rows.insert(0, [Button(label, "review_next:" + b.source, "success")])
             return admin
         elif cmd != "detail":
             raise Problem("Действие устарело.")
-        return b.detail(self.store, actor, now, self.zone)
+        result = b.detail(self.store, actor, now, self.zone)
+        if cmd == "open":
+            self.store.read(actor, b.selected)
+        return result
 
     def _form(self, s: Session, actor: str, action: str, now: datetime) -> Screen:
         cmd, *args = action.split(":")
@@ -319,18 +366,28 @@ class Engine:
             if not args:
                 return choose_kind()
             s.form = Form({"kind": args[0]})
-        elif cmd == "retry":
+        elif cmd in ("retry", "revise"):
             item = self.store.get(actor, s.browser.selected, now)
-            if item.owner != actor or item.status not in ("declined", "hidden"):
+            allowed = ("active",) if cmd == "revise" else ("declined", "hidden")
+            if item.owner != actor or item.status not in allowed:
                 raise Problem("Эту заявку нельзя изменить.")
-            s.form = Form(item.card.draft(self.zone), "edit")
+            origin = item.id if cmd == "revise" else item.origin
+            s.form = Form(
+                item.card.draft(self.zone),
+                "edit",
+                origin=origin,
+                revision=item.revision if origin else 0,
+            )
         elif not s.form:
             raise Problem("Открой новую форму.")
         elif cmd == "submit":
-            self.store.submit(actor, s.form.raw, now)
+            self.store.submit(
+                actor, s.form.raw, now, origin=s.form.origin, revision=s.form.revision
+            )
+            title = "Правки на проверке" if s.form.origin else "Заявка на проверке"
             s.form = None
             return Screen(
-                "✅ <b>Заявка на проверке</b>\n\nРешение появится в разделе «Мои публикации».",
+                f"✅ <b>{title}</b>\n\nРешение появится в разделе «Обновления» (/updates).",
                 [[Button("Мои публикации", "list:mine"), HOME]],
             )
         else:

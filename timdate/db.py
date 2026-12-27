@@ -73,6 +73,23 @@ CREATE TABLE IF NOT EXISTS awards(
 );
 PRAGMA user_version=2;
 """
+REVISION_SCHEMA = """
+BEGIN IMMEDIATE;
+ALTER TABLE entries ADD COLUMN origin INTEGER REFERENCES entries(id) ON DELETE CASCADE;
+ALTER TABLE entries ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX entry_origin ON entries(origin);
+CREATE UNIQUE INDEX one_pending_revision ON entries(origin)
+    WHERE origin IS NOT NULL AND status='pending';
+CREATE TABLE notices(
+    actor TEXT NOT NULL,
+    entry INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+    stamp INTEGER NOT NULL,
+    PRIMARY KEY (actor,entry)
+);
+CREATE INDEX notice_entry ON notices(entry);
+PRAGMA user_version=3;
+COMMIT;
+"""
 MISSING = "Эта публикация уже недоступна."
 BOOST_SECONDS = 6 * 3600
 MAX_BOOST = 3 * 86400
@@ -87,6 +104,8 @@ class Entry:
     reason: str
     code: str
     boost_until: int
+    origin: int | None
+    revision: int
 
     def public(self, now: datetime) -> bool:
         return self.status == "active" and (
@@ -129,7 +148,7 @@ class Store:
             self.db.execute("PRAGMA foreign_keys=ON")
             self.db.execute("PRAGMA secure_delete=ON")
             version = self.db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2):
+            if version not in (0, 1, 2, 3):
                 raise ConfigError("Версия базы новее приложения.")
             if version == 0:
                 self.db.executescript(SCHEMA)
@@ -143,6 +162,8 @@ class Store:
                     raise InvalidToken
             if version < 2:
                 self.db.executescript(AWARD_SCHEMA)
+            if version < 3:
+                self.db.executescript(REVISION_SCHEMA)
         except InvalidToken:
             self.close()
             raise ConfigError("База зашифрована другим ключом. Восстановите TIMDATE_KEY.") from None
@@ -171,6 +192,8 @@ class Store:
             row["reason"],
             row["code"],
             row["boost_until"],
+            row["origin"],
+            row["revision"],
         )
 
     def get(self, actor: str, number: int, now: datetime, *, public: bool = False) -> Entry:
@@ -199,21 +222,50 @@ class Store:
             pass
         raise Problem("Студотряд недоступен. Выбери другой отряд или убери привязку.")
 
-    def submit(self, actor: str, raw: dict[str, str], now: datetime) -> int:
+    def pending_edit(self, number: int) -> int | None:
+        row = self.db.execute(
+            "SELECT id FROM entries WHERE origin=? AND status='pending'", (number,)
+        ).fetchone()
+        return int(row[0]) if row else None
+
+    def submit(
+        self,
+        actor: str,
+        raw: dict[str, str],
+        now: datetime,
+        *,
+        origin: int | None = None,
+        revision: int = 0,
+    ) -> int:
         card = Card.validate(raw, now, self.campus)
         self.verify_squad(card.team, now)
         fields = asdict(card)
         fields.pop("team")
         payload = self.cipher.encrypt(json.dumps(fields, ensure_ascii=False).encode())
         with self.db:
+            if origin is not None:
+                current = self.get(actor, origin, now)
+                if (
+                    current.owner != actor
+                    or current.status != "active"
+                    or current.card.kind != card.kind
+                    or current.revision != revision
+                ):
+                    raise Problem(
+                        "Карточка изменилась. Открой актуальную версию из «Моих публикаций»."
+                    )
+                if current.card == card:
+                    raise Problem("Изменений нет. Исправь хотя бы одно поле.")
+                if self.pending_edit(origin):
+                    raise Problem("Правки этой карточки уже на проверке.")
             count = self.db.execute(
                 "SELECT COUNT(*) FROM entries WHERE owner=? AND status='pending'", (actor,)
             ).fetchone()[0]
             if count >= 3:
                 raise Problem("Уже три публикации на проверке. Дождись решения или удали одну.")
             cur = self.db.execute(
-                """INSERT INTO entries(owner,kind,payload,created,status,starts,team,code)
-                   VALUES(?,?,?,?,'pending',?,?,?)""",
+                """INSERT INTO entries(owner,kind,payload,created,status,starts,team,code,origin,revision)
+                   VALUES(?,?,?,?,'pending',?,?,?,?,?)""",
                 (
                     actor,
                     card.kind,
@@ -222,10 +274,57 @@ class Store:
                     card.starts,
                     card.team,
                     secrets.token_urlsafe(12),
+                    origin,
+                    revision,
                 ),
             )
             assert cur.lastrowid is not None
             return cur.lastrowid
+
+    def _approve_edit(self, edit: Entry, now: datetime) -> None:
+        """Replace only the approved content, keeping the original public ID and relations."""
+        target = edit.origin
+        changed = self.db.execute(
+            """UPDATE entries
+               SET payload=(SELECT payload FROM entries WHERE id=? AND status='pending'),
+                   starts=?, team=?, revision=revision+1
+               WHERE id=? AND status='active' AND owner=? AND kind=? AND revision=?""",
+            (
+                edit.id,
+                edit.card.starts,
+                edit.card.team,
+                target,
+                edit.owner,
+                edit.card.kind,
+                edit.revision,
+            ),
+        )
+        if not changed.rowcount:
+            raise Problem("Карточка уже изменилась или снята с публикации.")
+        self.db.execute("DELETE FROM entries WHERE origin=?", (target,))
+        self.db.execute("DELETE FROM reports WHERE entry=? AND reviewed=1", (target,))
+        self.db.execute(
+            """INSERT OR REPLACE INTO notices(actor,entry,stamp)
+               SELECT actor,?,? FROM (
+                   SELECT actor FROM participants WHERE entry=? AND joined=1
+                   UNION SELECT actor FROM bookmarks WHERE entry=?
+                   UNION SELECT ? AS actor
+               )""",
+            (target, int(now.timestamp()), target, target, edit.owner),
+        )
+
+    def unread(self, actor: str, now: datetime) -> int:
+        row = self.db.execute(
+            """SELECT COUNT(*) FROM notices n JOIN entries e ON n.entry=e.id
+               WHERE n.actor=? AND (e.owner=? OR
+                     (e.status='active' AND (e.starts IS NULL OR e.starts>?)))""",
+            (actor, actor, int(now.timestamp())),
+        ).fetchone()
+        return int(row[0])
+
+    def read(self, actor: str, number: int) -> None:
+        with self.db:
+            self.db.execute("DELETE FROM notices WHERE actor=? AND entry=?", (actor, number))
 
     def moderate(
         self, actor: str, number: int, now: datetime, action: str, reason: str = ""
@@ -234,11 +333,16 @@ class Store:
         with self.db:
             item = self.get(actor, number, now)
             if action in ("approve", "decline"):
+                if item.status != "pending":
+                    raise Problem("Заявку уже рассмотрели.")
                 old, new = "pending", "active" if action == "approve" else "declined"
                 if action == "approve":
                     self.verify_squad(item.card.team, now)
                     if item.card.starts and item.card.starts <= now.timestamp():
                         raise Problem("Событие уже началось. Верни заявку на доработку.")
+                    if item.origin is not None:
+                        self._approve_edit(item, now)
+                        return
             elif action == "hide":
                 old, new = "active", "hidden"
             elif action == "dismiss":
@@ -259,6 +363,12 @@ class Store:
             if new == "hidden":
                 self.db.execute("UPDATE reports SET reviewed=1 WHERE entry=?", (number,))
                 self.db.execute("UPDATE entries SET team=NULL WHERE team=?", (number,))
+                self.db.execute("DELETE FROM entries WHERE origin=?", (number,))
+                self.db.execute("DELETE FROM notices WHERE entry=?", (number,))
+            self.db.execute(
+                "INSERT OR REPLACE INTO notices(actor,entry,stamp) VALUES(?,?,?)",
+                (item.owner, number, int(now.timestamp())),
+            )
 
     def remove(self, actor: str, number: int) -> None:
         with self.db:
@@ -270,7 +380,7 @@ class Store:
     def erase(self, actor: str) -> None:
         with self.db:
             self.db.execute("DELETE FROM entries WHERE owner=?", (actor,))
-            for table in ("participants", "bookmarks", "votes", "reports"):
+            for table in ("participants", "bookmarks", "votes", "reports", "notices"):
                 self.db.execute(f"DELETE FROM {table} WHERE actor=?", (actor,))
 
     def catalog(
@@ -293,11 +403,17 @@ class Store:
     ) -> Page:
         """Page in SQL unless matching requires inspecting encrypted text."""
         args: list[Any] = []
-        order_args: list[int] = []
+        order_args: list[int | str] = []
         order = "id DESC"
         if source == "mine":
             where = "owner=?"
             args.append(actor)
+        elif source == "updates":
+            where = """id IN (SELECT entry FROM notices WHERE actor=?)
+                        AND (owner=? OR (status='active' AND (starts IS NULL OR starts>?)))"""
+            args.extend((actor, actor, int(now.timestamp())))
+            order = "(SELECT stamp FROM notices WHERE entry=entries.id AND actor=?) DESC,id DESC"
+            order_args.append(actor)
         elif source in ("pending", "reports"):
             self._moderator(actor)
             where = (

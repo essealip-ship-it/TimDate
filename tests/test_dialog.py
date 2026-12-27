@@ -219,3 +219,94 @@ def test_calendar_export(engine, now, publish):
     assert "LOCATION:Аллея\\, павильон 1" in ics
     assert item.card.body in ics.replace("\r\n ", "")
     assert not engine.handle(1, text="лишний текст", now=now).calendar
+
+
+def test_full_edit_flow_and_updates(engine, db, publish, now):
+    item = publish()
+    flow(engine, now, 2, "/projects", "Сад", "Сохранить")
+    page = flow(
+        engine,
+        now,
+        1,
+        "/updates",
+        "Сад",
+        "Редактировать",
+        "Площадка",
+        "=Зелёный кинозал",
+        "Отправить правки",
+    )
+    assert "Правки на проверке" in page.text
+    before = flow(engine, now, 2, "/projects", "Сад")
+    assert "Зелёный кинозал" not in before.text
+    pending = flow(engine, now, 9, "/moderation", "Заявки", "Правки")
+    assert "До правок" in pending.text and "Клуб кинолюбителей" in pending.text
+    assert "Зелёный кинозал" in pending.text
+    engine.handle(9, callback=key(pending, "Принять правки"), now=now)
+    assert db.pending_edit(item.id) is None
+    assert key(flow(engine, now, 2, "/start"), "Мой раздел · 1")
+    assert "Зелёный кинозал" in flow(engine, now, 2, "/mine", "Обновления", "Сад").text
+    assert "всё прочитал" in flow(engine, now, 2, "/updates").text
+
+
+def test_author_can_correct_declined_revision(engine, db, now, publish):
+    item = publish()
+    flow(
+        engine,
+        now,
+        1,
+        "/mine",
+        "Мои публикации",
+        "Сад",
+        "Редактировать",
+        "Площадка",
+        "=Лекторий",
+        "Отправить правки",
+    )
+    flow(engine, now, 9, "/admin", "Заявки", "Правки", "Вернуть", "Неточность")
+    flow(
+        engine,
+        now,
+        1,
+        "/updates",
+        "Нужны правки",
+        "Исправить",
+        "Площадка",
+        "=Лекторий в клубе",
+        "Отправить правки",
+    )
+    flow(engine, now, 9, "/admin", "Заявки", "Правки", "Принять правки")
+    assert db.shared(item.code, now).card.venue == "Лекторий в клубе"
+    assert len(db.catalog(item.owner, "mine", now)) == 1
+
+
+def test_old_event_button_cannot_join_after_reschedule(engine, db, now, publish, raw):
+    event = publish(kind="event", when="01.01.2027 18:30")
+    old = flow(engine, now, 2, "/events", "Сад")
+    proposal = {**raw, "kind": "event", "when": "02.01.2027 19:45"}
+    edit = db.submit(event.owner, proposal, now, origin=event.id)
+    db.moderate(db.actor(9), edit, now, "approve")
+    fresh = engine.handle(2, callback=key(old, "Я иду"), now=now)
+    assert "Карточка изменилась" in fresh.text and "19:45" in fresh.text
+    assert not db.stats(db.actor(2), event.id, now).joined
+    engine.handle(2, callback=key(fresh, "Я иду"), now=now)
+    assert db.stats(db.actor(2), event.id, now).joined
+
+
+def test_do_not_repeat_removed_card_on_plain_text(engine, db, now, publish):
+    item = publish()
+    flow(engine, now, 2, "/projects", "Сад")
+    db.erase(item.owner)
+    assert item.card.title not in engine.handle(2, text="?", now=now).text
+
+
+def test_next_in_queue_reads_current_state(engine, db, now, raw):
+    a, b, c = [
+        db.submit(db.actor(uid), {**raw, "title": title}, now)
+        for uid, title in enumerate(["Сад", "Фильм", "Сцена"], 1)
+    ]
+    page = flow(engine, now, 9, "/moderation", "Заявки", "Сад", "Опубликовать")
+    db.moderate(db.actor(10), b, now, "approve")
+    next_page = engine.handle(9, callback=key(page, "Следующая заявка"), now=now)
+    assert "Сцена" in next_page.text
+    assert db.catalog(db.actor(9), "pending", now)[0].id == c
+    assert db.get(db.actor(5), a, now).status == "active"

@@ -42,6 +42,7 @@ def event_file(item: Entry, now: datetime) -> str:
         "PRODID:-//TimDate//Campus Events//RU",
         "BEGIN:VEVENT",
         f"UID:{item.code}@timdate.local",
+        f"SEQUENCE:{item.revision}",
         f"DTSTAMP:{now.astimezone(UTC):%Y%m%dT%H%M%SZ}",
         f"DTSTART:{start:%Y%m%dT%H%M%SZ}",
         "SUMMARY:" + _text(card.title),

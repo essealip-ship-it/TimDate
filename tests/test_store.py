@@ -230,3 +230,23 @@ def test_encrypted_persistence(tmp_path, campus, key, raw, now):
     reopened = Store(path, key, frozenset(), campus)
     assert reopened.get(reopened.actor(uid), n, now).card.title == raw["title"]
     reopened.close()
+
+
+def test_awards_only_ended_period_once(db, now, publish):
+    mod, reader = db.actor(9), db.actor(3)
+    item = publish()
+    db.vote(reader, item.id, now, True)
+    interval = period(now)
+    later = now + timedelta(days=1)
+    for who, when, winner in [
+        (mod, now, item.id),
+        (reader, later, item.id),
+        (mod, later, item.id + 1),
+    ]:
+        with pytest.raises(Problem):
+            db.record_award(who, when, interval, winner)
+    db.record_award(mod, later, interval, item.id)
+    with pytest.raises(Problem):
+        db.record_award(mod, later, interval, item.id)
+    db.moderate(mod, item.id, later, "hide", REASONS[1])
+    assert db.award_title(interval) == "Публикация недоступна"

@@ -30,6 +30,13 @@ function showText(text) {
 
 function render(page) {
   if (page.notice) notify(page.notice);
+  if (page.calendar) {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([page.calendar], {type:"text/calendar;charset=utf-8"}));
+    link.download = "timdate.ics";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+  }
   if (!page.text) return;
   showText(page.text);
   const buttons = $("buttons");

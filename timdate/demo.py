@@ -14,7 +14,7 @@ from cryptography.fernet import Fernet
 from .config import ALL_INSTITUTES, DEFAULT_TZ, Campus
 from .db import Store
 from .engine import Engine
-from .model import DATETIME_FORMAT
+from .model import DATETIME_FORMAT, period
 from .ui import Screen
 
 ASSETS = Path(__file__).parent / "assets"
@@ -73,11 +73,17 @@ def sample_engine(campus: Campus) -> Engine:
             "team": str(team or ""),
             "when": date,
         }
-        n = store.submit(store.actor(uid), raw, now)
+        published = now - timedelta(days=200) if votes else now
+        n = store.submit(store.actor(uid), raw, published)
         if not pending:
-            store.moderate(mod, n, now, "approve")
+            store.moderate(mod, n, published, "approve")
             for i in range(votes):
                 store.vote(store.actor(500 + i), n, now, True)
+            for season in (False, True):
+                last = period(now, season=season, previous=True)
+                prior = datetime.fromtimestamp(last.end - 86400, engine.zone)
+                for i in range(votes // 2):
+                    store.vote(store.actor(600 + i), n, prior, True)
         return n
 
     club = publish(

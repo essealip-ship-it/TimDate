@@ -63,6 +63,16 @@ CREATE TABLE IF NOT EXISTS reports(
 CREATE INDEX IF NOT EXISTS open_reports ON reports(reviewed, entry);
 PRAGMA user_version=1;
 """
+AWARD_SCHEMA = """
+CREATE TABLE IF NOT EXISTS awards(
+    first_second INTEGER NOT NULL,
+    until_second INTEGER NOT NULL,
+    entry INTEGER REFERENCES entries(id) ON DELETE SET NULL,
+    recorded_at INTEGER NOT NULL,
+    PRIMARY KEY (first_second, until_second)
+);
+PRAGMA user_version=2;
+"""
 MISSING = "Эта публикация уже недоступна."
 BOOST_SECONDS = 6 * 3600
 MAX_BOOST = 3 * 86400
@@ -111,7 +121,7 @@ class Store:
             self.db.execute("PRAGMA foreign_keys=ON")
             self.db.execute("PRAGMA secure_delete=ON")
             version = self.db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1):
+            if version not in (0, 1, 2):
                 raise ConfigError("Версия базы новее приложения.")
             if version == 0:
                 self.db.executescript(SCHEMA)
@@ -123,6 +133,8 @@ class Store:
                 check = self.db.execute("SELECT v FROM meta WHERE k='check'").fetchone()
                 if self.cipher.decrypt(check[0]) != b"timdate:1":
                     raise InvalidToken
+            if version < 2:
+                self.db.executescript(AWARD_SCHEMA)
         except InvalidToken:
             self.close()
             raise ConfigError("База зашифрована другим ключом. Восстановите TIMDATE_KEY.") from None
@@ -398,3 +410,31 @@ class Store:
             (interval.start, interval.end),
         )
         return [(self._entry(row), row["score"]) for row in rows]
+
+    def award_title(self, interval: Period) -> str | None:
+        row = self.db.execute(
+            """SELECT e.payload FROM awards a LEFT JOIN entries e
+               ON e.id=a.entry AND e.status='active'
+               WHERE first_second=? AND until_second=?""",
+            (interval.start, interval.end),
+        ).fetchone()
+        if row is None:
+            return None
+        if row[0] is None:
+            return "Публикация недоступна"
+        return str(json.loads(self.cipher.decrypt(row[0]))["title"])
+
+    def record_award(self, actor: str, now: datetime, interval: Period, winner: int) -> None:
+        """Record a manual award only. No payments, gifts or Telegram billing calls."""
+        self._moderator(actor)
+        if interval not in (period(now, False, True), period(now, True, True)):
+            raise Problem("Отметку можно поставить только за предыдущий месяц или сезон.")
+        with self.db:
+            ranked = self.ranking(interval)
+            if not ranked or ranked[0][0].id != winner:
+                raise Problem("Итоги изменились. Проверь топ заново.")
+            if not self.db.execute(
+                "INSERT OR IGNORE INTO awards VALUES(?, ?, ?, ?)",
+                (interval.start, interval.end, winner, int(now.timestamp())),
+            ).rowcount:
+                raise Problem("Вручение за этот период уже отмечено.")

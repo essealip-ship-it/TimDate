@@ -32,6 +32,7 @@ class Screen:
     rows: list[list[Button]] = field(default_factory=list)
     prompt: str = ""
     notice: str = ""
+    calendar: str = ""
 
 
 HOME = Button("⌂ Меню", "home")

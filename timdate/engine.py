@@ -8,6 +8,7 @@ from datetime import datetime
 from html import escape
 from zoneinfo import ZoneInfo
 
+from .calendar_export import event_file
 from .catalog import Browser
 from .db import Store
 from .model import REASONS, Problem
@@ -76,8 +77,8 @@ class Session:
                     self.actions[key] = btn.action
                     packed.append(replace(btn, action=key))
             buttons.append(packed)
-        self.last = replace(page, rows=buttons)
-        return self.last
+        self.last = replace(page, rows=buttons, calendar="")
+        return replace(self.last, calendar=page.calendar) if page.calendar else self.last
 
 
 class Engine:
@@ -248,6 +249,8 @@ class Engine:
                 s.browser = Browser(source=args[0])
             return s.browser.list_view(self.store, actor, now)
         b = s.browser
+        if cmd in ("award", "record"):
+            return b.award(self.store, actor, now, action)
         if cmd == "filter":
             s.searching = args[0] == "q"
             return b.choose_filter(args[0], self.store)
@@ -269,6 +272,11 @@ class Engine:
             b.selected = int(args[0])
         elif cmd == "share":
             return b.share(self.store.get(actor, b.selected, now, public=True), self.username)
+        elif cmd == "calendar":
+            item = self.store.get(actor, b.selected, now, public=True)
+            return replace(
+                b.detail(self.store, actor, now, self.zone), calendar=event_file(item, now)
+            )
         elif cmd in ("save", "unsave"):
             self.store.bookmark(actor, b.selected, now, cmd == "save")
         elif cmd in ("vote", "unvote"):

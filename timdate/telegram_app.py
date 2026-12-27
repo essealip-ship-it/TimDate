@@ -155,6 +155,12 @@ class Transport:
             return
         if not page.text:
             return
+        if page.calendar:
+            await context.bot.send_document(
+                chat.id,
+                InputFile(page.calendar.encode("utf-8"), filename="timdate.ics"),
+                caption="Открой файл, чтобы добавить событие в календарь.",
+            )
         markup = keyboard(page)
         preview = LinkPreviewOptions(is_disabled=True)
         if query and query.message:

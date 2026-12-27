@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, timedelta
 from unittest.mock import patch
 
 import pytest
@@ -53,6 +54,11 @@ class FakeRequest(BaseRequest):
             if name == "setMyProfilePhoto":
                 assert request_data.multipart_data
             result = True
+        elif name == "sendDocument":
+            files = request_data.multipart_data
+            assert files["document"][0] == "timdate.ics"
+            assert files["document"][1].startswith(b"BEGIN:VCALENDAR")
+            result = message("file", sender=ME)
         elif name in ("sendMessage", "editMessageText"):
             if name == "editMessageText" and self.fail_edit:
                 return (
@@ -127,6 +133,30 @@ async def test_real_dispatcher_fake_network(engine):
             assert fake.calls[-1][0] == "sendMessage" and "Тимирязевка" in fake.calls[-1][1]["text"]
         finally:
             await app.post_shutdown(app)
+
+
+async def test_calendar_file_upload(engine, db, raw):
+    time = datetime.now(engine.zone)
+    event = {**raw, "kind": "event", "when": (time + timedelta(days=1)).strftime("%d.%m.%Y %H:%M")}
+    number = db.submit(db.actor(1), event, time)
+    db.moderate(db.actor(9), number, time, "approve")
+    fake = FakeRequest()
+    app = build(TOKEN, engine, request=fake)
+    async with app:
+        await app.process_update(
+            Update.de_json({"update_id": 1, "message": message("/events")}, app.bot)
+        )
+        for i, label in enumerate(["Сад в кадре", "Добавить в календарь"], 2):
+            rows = fake.calls[-1][1]["reply_markup"]["inline_keyboard"]
+            token = next(b["callback_data"] for row in rows for b in row if label in b["text"])
+            await app.process_update(
+                Update.de_json({"update_id": i, "callback_query": click(token)}, app.bot)
+            )
+        assert [c[0] for c in fake.calls[-3:]] == [
+            "answerCallbackQuery",
+            "sendDocument",
+            "editMessageText",
+        ]
 
 
 @pytest.mark.parametrize("wrong_bot", [False, True])

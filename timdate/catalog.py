@@ -7,7 +7,7 @@ from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 from .db import Entry, Store
-from .model import FIELDS, ICONS, KINDS, REASONS, period
+from .model import FIELDS, ICONS, KINDS, REASONS, Problem, period
 from .ui import BACK, DAYS, HOME, SQUADS_URL, STATUS, Button, Screen, choices, describe, grid, short
 
 PAGE_SIZE = 5
@@ -100,7 +100,7 @@ class Browser:
 
     def list_view(self, store: Store, actor: str, now: datetime) -> Screen:
         if self.source == "top":
-            return self.top(store, now)
+            return self.top(store, actor, now)
         entries = store.catalog(actor, self.source, now, self.filters)
         total = len(entries)
         pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
@@ -208,6 +208,8 @@ class Browser:
                     Button("Поделиться", "share"),
                 ]
             )
+            if event:
+                rows.append([Button("📅 Добавить в календарь", "calendar")])
             if card.kind == "squad":
                 rows.append([Button("Проекты и афиша отряда", f"team:{item.id}")])
             if card.team:
@@ -261,8 +263,9 @@ class Browser:
             + [[Button("‹ К карточке", "detail")]],
         )
 
-    def top(self, store: Store, now: datetime) -> Screen:
-        interval = period(now, "season" in self.ranking_key, self.ranking_key.startswith("prev"))
+    def top(self, store: Store, actor: str, now: datetime) -> Screen:
+        previous = self.ranking_key.startswith("prev")
+        interval = period(now, "season" in self.ranking_key, previous)
         ranked = store.ranking(interval)
         text = (
             f"🏆 <b>Топ · {interval.label}</b>\n\n"
@@ -275,9 +278,35 @@ class Browser:
             [Button(f"{i}. {short(item.card.title, 26)}  ·  {n}", f"open:{item.id}")]
             for i, (item, n) in enumerate(ranked, 1)
         ]
+        if previous:
+            winner = store.award_title(interval)
+            if winner:
+                text += f"\n\n🎁 Telegram Premium вручён · {escape(winner)}"
+            elif ranked and actor in store.mods:
+                key = f"award:{interval.start}:{ranked[0][0].id}"
+                rows.append([Button("Отметить вручение Premium", key)])
         rows += [
             [Button("Месяц", "top:month"), Button("Сезон", "top:season")],
             [Button("Прошлый месяц", "top:prev_month"), Button("Прошлый сезон", "top:prev_season")],
             [HOME],
         ]
         return Screen(text, rows)
+
+    def award(self, store: Store, actor: str, now: datetime, action: str) -> Screen:
+        cmd, start, winner = action.split(":")
+        interval = period(now, "season" in self.ranking_key, previous=True)
+        if actor not in store.mods or int(start) != interval.start:
+            raise Problem("Открой итоги заново.")
+        if cmd == "record":
+            store.record_award(actor, now, interval, int(winner))
+            return self.top(store, actor, now)
+        item = store.get(actor, int(winner), now, public=True)
+        return Screen(
+            f"<b>{escape(item.card.title)} · {interval.label}</b>\n\n"
+            "Подтверди, только если представитель команды уже получил Telegram Premium. "
+            "Бот сохранит отметку, покупка и отправка подарка не выполняются.",
+            [
+                [Button("Подтверждаю вручение", f"record:{start}:{winner}", "success")],
+                [Button("Отмена", "back")],
+            ],
+        )

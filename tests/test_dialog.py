@@ -186,3 +186,36 @@ def test_bad_input_and_cancel(engine, now):
     assert "Тимирязевка" in flow(engine, now, 1, "/cancel").text
     assert "Твой Telegram ID" in flow(engine, now, 1, "/id").text
     assert "Как устроен" in flow(engine, now, 1, "/unknown").text
+
+
+def test_award_confirmation_and_visibility(engine, db, now, publish):
+    item = publish()
+    db.vote(db.actor(3), item.id, now, True)
+    later = now + timedelta(days=1)
+    page = flow(engine, later, 9, "/admin", "Итоги месяца", "Отметить вручение")
+    assert "Сад в кадре" in page.text and "покупка" in page.text
+    confirm = key(page, "Подтверждаю")
+    assert engine.handle(4, callback=confirm, now=later).notice
+    assert "Premium вручён" in engine.handle(9, callback=confirm, now=later).text
+    assert "Premium вручён" in flow(engine, later, 2, "/top", "Прошлый месяц").text
+    db.erase(item.owner)
+    page = flow(engine, later, 2, "/top", "Прошлый месяц")
+    assert item.card.title not in page.text
+
+
+def test_calendar_export(engine, now, publish):
+    item = publish(
+        kind="event",
+        when="01.01.2027 00:01",
+        title="Мастерская, театр и музыка",
+        venue="Аллея, павильон 1",
+        body="Готовим декорации. " * 20,
+    )
+    page = flow(engine, now, 1, "/events", "Мастерская", "в календарь")
+    ics = page.calendar
+    assert ics.startswith("BEGIN:VCALENDAR\r\n") and ics.endswith("END:VCALENDAR\r\n")
+    assert all(len(line.encode()) <= 75 for line in ics.split("\r\n"))
+    assert "DTSTART:20261231T210100Z" in ics
+    assert "LOCATION:Аллея\\, павильон 1" in ics
+    assert item.card.body in ics.replace("\r\n ", "")
+    assert not engine.handle(1, text="лишний текст", now=now).calendar

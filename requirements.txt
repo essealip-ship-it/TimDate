@@ -1,0 +1,30 @@
+anyio==4.16.0
+    # via httpx
+certifi==2026.11.20
+    # via
+    #   httpcore
+    #   httpx
+cffi==2.1.1
+    # via cryptography
+cryptography==51.0.1
+    # via timdate (pyproject.toml)
+h11==0.16.0
+    # via httpcore
+httpcore==1.0.9
+    # via httpx
+httpx==0.28.1
+    # via python-telegram-bot
+idna==3.22
+    # via
+    #   anyio
+    #   httpx
+pycparser==3.12
+    # via cffi
+python-dotenv==1.2.5
+    # via timdate (pyproject.toml)
+python-telegram-bot==22.8
+    # via timdate (pyproject.toml)
+typing-extensions==4.16.0
+    # via anyio
+tzdata==2026.6
+    # via timdate (pyproject.toml)

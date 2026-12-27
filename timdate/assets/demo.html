@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f7ee">
+  <title>TimDate · Тимирязевка — демо</title>
+  <link rel="icon" href="/avatar.jpg">
+  <link rel="stylesheet" href="/app.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header class="mast">
+    <div class="brand"><img src="/avatar.jpg" alt="">TimDate</div>
+    <div class="tools">
+      <span class="offline">Локальное демо</span>
+      <button id="reset" type="button" class="quiet" title="Сбросить демо" aria-label="Сбросить демо">
+        <svg viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/></svg>
+        <span>Начать заново</span>
+      </button>
+    </div>
+  </header>
+  <main>
+    <section class="intro">
+      <div class="headline">
+        <p class="campus">Тимирязевка <span>•</span> Москва</p>
+        <h1>Люди ближе,<br><em>чем кажется.</em></h1>
+        <p class="lead">Выбери проект, узнай о студотрядах или загляни в афишу Тимирязевки.</p>
+      </div>
+      <div class="switch" aria-label="Роль в демо" role="group">
+        <button id="student" aria-pressed="true" type="button">
+          <svg viewBox="0 0 24 24"><path d="m2 9 10-5 10 5-10 5zM6 11v5q6 5 12 0v-5M22 9v7"/></svg>
+          Студент
+        </button>
+        <button id="moderator" aria-pressed="false" type="button">
+          <svg viewBox="0 0 24 24"><path d="M12 2 3.5 5.5V12q1 7 8.5 10 7.5-3 8.5-10V5.5zM8 12l3 3 5-6"/></svg>
+          Модератор
+        </button>
+      </div>
+      <p class="tip" id="tip">Предложи проект и переключись на модератора, чтобы проверить свою заявку.</p>
+    </section>
+    <section class="messenger" aria-label="Диалог с ботом">
+      <div class="chatHead">
+        <img src="/avatar.jpg" alt="">
+        <div><strong>TimDate · Тимирязевка</strong><small>бот</small></div>
+        <button id="help" type="button" aria-label="Помощь" title="Как пользоваться ботом">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.3 9a2.8 2.8 0 1 1 4.3 2.4c-1 .7-1.6 1-1.6 2.4M12 17h.01"/></svg>
+        </button>
+      </div>
+      <div class="chat" id="chat">
+        <div class="content" id="content" aria-live="polite">
+          <div class="bubble" id="bubble">Загружаю меню…</div>
+          <div id="buttons"></div>
+        </div>
+      </div>
+      <div class="toast" id="toast" role="status" hidden></div>
+      <form id="composer" autocomplete="off">
+        <button id="menu" type="button" title="В главное меню">
+          <svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+          Меню
+        </button>
+        <input id="message" aria-label="Сообщение" maxlength="4096" placeholder="Сообщение">
+        <button id="send" type="submit" aria-label="Отправить" title="Отправить">
+          <svg viewBox="0 0 24 24"><path d="m3 4 18 8-18 8 2-8zM5 12h16"/></svg>
+        </button>
+      </form>
+    </section>
+  </main>
+  <footer>
+    <span>Учебные примеры · без подключения к Telegram</span>
+    <span>Неофициальный студенческий проект</span>
+  </footer>
+  <dialog id="restart">
+    <h2>Начать заново?</h2>
+    <p>Тестовые заявки, голоса и избранное вернутся к исходным примерам.</p>
+    <form method="dialog"><button value="cancel">Отмена</button><button value="reset">Сбросить демо</button></form>
+  </dialog>
+  <noscript>Для демо нужен JavaScript.</noscript>
+</body>
+</html>

@@ -141,21 +141,17 @@ class Form:
             ]
             rows = grid(buttons, 1 if key == "institute" else 2)
         elif key == "team":
-            teams = store.catalog(actor, "squad", now)
-            self.team_page = min(self.team_page, max(0, (len(teams) - 1) // 5))
-            start = self.team_page * 5
-            rows = [
-                [Button(short(team.card.title), f"w:team:{team.id}")]
-                for team in teams[start : start + 5]
-            ]
+            result = store.page(actor, "squad", now, index=self.team_page)
+            self.team_page = result.index
+            rows = [[Button(short(team.card.title), f"w:team:{team.id}")] for team in result.items]
             nav = []
-            if start:
+            if self.team_page:
                 nav.append(Button("←", f"w:teams:{self.team_page - 1}"))
-            if start + 5 < len(teams):
+            if self.team_page + 1 < result.pages:
                 nav.append(Button("→", f"w:teams:{self.team_page + 1}"))
             if nav:
                 rows.append(nav)
-            if not teams:
+            if not result.total:
                 message += "\n\nПока нет опубликованных отрядов."
             rows.append([Button("Без привязки", "w:skip")])
         elif key in LIMITS:

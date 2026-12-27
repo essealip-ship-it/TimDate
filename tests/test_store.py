@@ -250,3 +250,26 @@ def test_awards_only_ended_period_once(db, now, publish):
         db.record_award(mod, later, interval, item.id)
     db.moderate(mod, item.id, later, "hide", REASONS[1])
     assert db.award_title(interval) == "Публикация недоступна"
+
+
+def test_paging_matches_full_catalog_without_decrypting_all(db, publish, now, monkeypatch):
+    who = db.actor(4)
+    items = [publish(title=f"Проект {i}") for i in range(13)]
+    db.participate(who, items[0].id, now, True, items[0].code)
+    all_items = db.catalog(who, "project", now)
+    assert all_items[0].id == items[0].id
+    reads = []
+    original = db._entry
+
+    def track(data):
+        reads.append(1)
+        return original(data)
+
+    monkeypatch.setattr(db, "_entry", track)
+    assert db.page(who, "project", now, index=1).items == all_items[5:10]
+    assert len(reads) == 5
+    assert db.page(who, "project", now, index=100).items == all_items[10:]
+    assert db.page(who, "project", now, index=-1).items == all_items[:5]
+    filtered = db.page(who, "project", now, {"vibe": "С нуля"}, index=1)
+    assert filtered.items == all_items[5:10] and filtered.pages == 3
+    assert not db.page(who, "squad", now, index=3).items

@@ -10,7 +10,6 @@ from .db import Entry, Store
 from .model import FIELDS, ICONS, KINDS, REASONS, Problem, period
 from .ui import BACK, DAYS, HOME, SQUADS_URL, STATUS, Button, Screen, choices, describe, grid, short
 
-PAGE_SIZE = 5
 NAMES = {
     **KINDS,
     "mine": "Мои публикации",
@@ -101,10 +100,8 @@ class Browser:
     def list_view(self, store: Store, actor: str, now: datetime) -> Screen:
         if self.source == "top":
             return self.top(store, actor, now)
-        entries = store.catalog(actor, self.source, now, self.filters)
-        total = len(entries)
-        pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
-        self.page = min(max(self.page, 0), pages - 1)
+        result = store.page(actor, self.source, now, self.filters, self.page)
+        total, pages, self.page = result.total, result.pages, result.index
         title = NAMES[self.source]
         text = f"<b>{title}</b> · {total}"
         rows: list[list[Button]] = []
@@ -116,8 +113,7 @@ class Browser:
                 if self.summary()
                 else EMPTY[self.source]
             )
-        offset = PAGE_SIZE * self.page
-        for item in entries[offset : offset + PAGE_SIZE]:
+        for item in result.items:
             card = item.card
             prefix = "⚡" if item.boost_until > now.timestamp() else ICONS[card.kind]
             if self.source == "mine":

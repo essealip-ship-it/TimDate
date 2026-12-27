@@ -1,3 +1,4 @@
+import asyncio
 import json
 from datetime import datetime, timedelta
 from unittest.mock import patch
@@ -41,6 +42,13 @@ class FakeRequest(BaseRequest):
                 "has_custom_certificate": False,
                 "pending_update_count": 0,
             }
+        elif name == "deleteWebhook":
+            result = True
+        elif name == "getUpdates":
+            await asyncio.sleep(0.01)
+            result = (
+                [] if params.get("offset") else [{"update_id": 42, "message": message("/start")}]
+            )
         elif name in (
             "setMyCommands",
             "setMyProfilePhoto",
@@ -193,6 +201,26 @@ def test_rate_limit_per_actor(engine):
     for _ in range(8):
         assert not transport.throttled("one")
     assert transport.throttled("one") and not transport.throttled("two")
+
+
+def test_full_polling_loop_without_telegram(engine):
+    fake = FakeRequest()
+    app = build(TOKEN, engine, request=fake)
+    with asyncio.Runner() as runner:
+        loop = runner.get_loop()
+
+        def finish_if_sent():
+            if any(name == "sendMessage" for name, _ in fake.calls):
+                app.stop_running()
+            else:
+                loop.call_later(0.01, finish_if_sent)
+
+        loop.call_later(0.02, finish_if_sent)
+        loop.call_later(4, loop.stop)
+        app.run_polling(close_loop=False, stop_signals=None, drop_pending_updates=False)
+    methods = [name for name, _ in fake.calls]
+    assert "getUpdates" in methods and methods.count("sendMessage") == 1
+    assert not app.running and not app.updater.running
 
 
 def test_env(tmp_path, monkeypatch):

@@ -105,6 +105,14 @@ class Stats:
     reports: int
 
 
+@dataclass(frozen=True)
+class Page:
+    items: list[Entry]
+    total: int
+    index: int
+    pages: int
+
+
 class Store:
     def __init__(
         self, path: str | Path, key: str, moderators: frozenset[int], campus: Campus
@@ -272,7 +280,20 @@ class Store:
         now: datetime,
         filters: dict[str, str] | None = None,
     ) -> list[Entry]:
+        return self.page(actor, source, now, filters, size=None).items
+
+    def page(
+        self,
+        actor: str,
+        source: str,
+        now: datetime,
+        filters: dict[str, str] | None = None,
+        index: int = 0,
+        size: int | None = 5,
+    ) -> Page:
+        """Page in SQL unless matching requires inspecting encrypted text."""
         args: list[Any] = []
+        order_args: list[int] = []
         order = "id DESC"
         if source == "mine":
             where = "owner=?"
@@ -295,7 +316,7 @@ class Store:
                     order = "starts, id"
                 else:
                     order = "CASE WHEN boost_until>? THEN boost_until ELSE 0 END DESC, id DESC"
-                    args.append(int(now.timestamp()))
+                    order_args.append(int(now.timestamp()))
             elif source == "saved":
                 where += " AND id IN (SELECT entry FROM bookmarks WHERE actor=?)"
                 args.append(actor)
@@ -310,9 +331,46 @@ class Store:
                 args.append(int(filters["team"]))
             else:
                 raise Problem("Такой подборки нет.")
-        rows = self.db.execute(f"SELECT * FROM entries WHERE {where} ORDER BY {order}", args)
-        entries = (self._entry(row) for row in rows)
-        return [item for item in entries if not filters or item.card.matches(filters, now)]
+        selection = f"FROM entries WHERE {where} ORDER BY {order}"
+        conditions = dict(filters or {})
+        if source == "team":
+            conditions.pop("team", None)
+        if conditions:
+            rows = self.db.execute("SELECT * " + selection, [*args, *order_args])
+            matches = [
+                item for row in rows if (item := self._entry(row)).card.matches(conditions, now)
+            ]
+            total = len(matches)
+        elif size is None:
+            rows = self.db.execute("SELECT * " + selection, [*args, *order_args])
+            all_items = [self._entry(row) for row in rows]
+            return Page(all_items, len(all_items), 0, 1)
+        else:
+            total = self.db.execute(f"SELECT COUNT(*) FROM entries WHERE {where}", args).fetchone()[
+                0
+            ]
+        if size is None:
+            size = max(1, total)
+        pages = max(1, (total + size - 1) // size)
+        index = min(max(0, index), pages - 1)
+        offset = index * size
+        if conditions:
+            items = matches[offset : offset + size]
+        else:
+            # Keep encrypted BLOBs out of SQLite's temporary sort for promoted boards.
+            if source in ("project", "squad"):
+                ids = self.db.execute(
+                    "SELECT id " + selection + " LIMIT ? OFFSET ?",
+                    [*args, *order_args, size, offset],
+                )
+                items = [self.get(actor, row[0], now, public=True) for row in ids]
+            else:
+                rows = self.db.execute(
+                    "SELECT * " + selection + " LIMIT ? OFFSET ?",
+                    [*args, *order_args, size, offset],
+                )
+                items = [self._entry(row) for row in rows]
+        return Page(items, total, index, pages)
 
     def stats(self, actor: str, number: int, now: datetime) -> Stats:
         self.get(actor, number, now)

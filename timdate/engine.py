@@ -185,8 +185,8 @@ class Engine:
         )
 
     def _admin(self, actor: str, now: datetime) -> Screen:
-        pending = len(self.store.catalog(actor, "pending", now))
-        reports = len(self.store.catalog(actor, "reports", now))
+        pending = self.store.page(actor, "pending", now, size=1).total
+        reports = self.store.page(actor, "reports", now, size=1).total
         return Screen(
             "<b>Модерация</b>\n\nПроверяй организатора и площадку. Студотряды и связанные публикации сверяй с представителем отряда. "
             "Не запрашивай документы через бота.\n\n"
